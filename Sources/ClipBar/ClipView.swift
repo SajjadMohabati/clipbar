@@ -10,6 +10,7 @@ struct ClipView: View {
 
     @ObservedObject var store: ClipStore
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var updater = Updater.shared
     let paste: (ClipItem, _ direct: Bool) -> Void
     let edit: (ClipItem) -> Void
     let openSettings: () -> Void
@@ -23,17 +24,24 @@ struct ClipView: View {
     @State private var canPaste = Clipboard.canPaste
     @State private var addingSaved = false
     @State private var renaming: UUID?
+    @State private var dismissedUpdateTag: String?
 
     private var showingSaved: Bool { store.mode == .saved }
     private var showingDrafts: Bool { store.mode == .drafts }
 
     var body: some View {
         VStack(spacing: 10) {
+            Capsule()
+                .fill(.primary.opacity(0.22))
+                .frame(width: 36, height: 4)
+                .padding(.top, -2)
+                .help("Drag to move ClipBar")
             header
             searchField
             if store.mode == .history { filterBar }
             list
             if settings.autoPaste && !canPaste { accessBanner }
+            if let rel = updater.available, rel.tag != dismissedUpdateTag { updateBanner(rel) }
             footer
         }
         .padding(12)
@@ -50,6 +58,35 @@ struct ClipView: View {
             confirmingClear = false
             canPaste = Clipboard.canPaste
         }
+    }
+
+    private func updateBanner(_ release: ReleaseInfo) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(.blue)
+            Text(updater.state == .updating ? updater.status : "Update available: v\(release.version)")
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+            Spacer()
+            Button(updater.state == .updating ? "Updating…" : "Update") {
+                updater.installUpdate()
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .buttonStyle(.glassProminent)
+            .controlSize(.small)
+            .disabled(updater.state == .updating)
+            Button {
+                dismissedUpdateTag = release.tag
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.blue.opacity(0.14), in: .rect(cornerRadius: 10))
     }
 
     // MARK: - Header

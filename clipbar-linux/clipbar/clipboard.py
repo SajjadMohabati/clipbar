@@ -101,6 +101,17 @@ class Clipboard:
         return shutil.which("xdotool") is not None
 
     @classmethod
+    def write(cls, text: str) -> None:
+        """Writes plain text to the system clipboard."""
+        try:
+            from clipbar.qt import QApplication
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(text)
+        except Exception:
+            pass
+
+    @classmethod
     def press_paste(cls) -> None:
         """Sends synthetic Ctrl+V (or Shift+Insert) to the active window."""
         time.sleep(0.05)  # brief pause for window focus to settle
@@ -217,9 +228,11 @@ class ImageStore:
             from clipbar.qt import QPixmap, Qt
             path = cls.url(name)
             if not path.exists():
+                cls._thumbnail_cache[name] = None
                 return None
             pix = QPixmap(str(path))
             if pix.isNull():
+                cls._thumbnail_cache[name] = None
                 return None
             thumb = pix.scaled(
                 size, size,

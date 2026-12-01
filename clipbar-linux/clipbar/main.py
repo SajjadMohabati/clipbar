@@ -43,7 +43,7 @@ def start_ipc_server(app_controller) -> None:
 
     bridge = Bridge()
     actions = {
-        "toggle": app_controller.toggle_panel,
+        "toggle": lambda: app_controller.toggle_panel(from_tray=True),
         "settings": app_controller.open_settings,
         "quit": app_controller.quit,
     }
@@ -84,7 +84,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="ClipBar — Modern clipboard manager for Linux")
     parser.add_argument("--toggle", action="store_true", help="Toggle the ClipBar panel")
     parser.add_argument("--settings", action="store_true", help="Open ClipBar settings")
-    parser.add_argument("--version", action="version", version="ClipBar 1.0 (Linux)")
+    from clipbar import __version__
+    parser.add_argument("--version", action="version", version=f"ClipBar {__version__} (Linux)")
     args = parser.parse_args()
 
     # Check if instance already running

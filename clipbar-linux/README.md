@@ -31,7 +31,7 @@
   <img src="../docs/linux-panel.png" width="400" alt="ClipBar clipboard history panel on Linux with search, filters and pinned items">
 </p>
 
-<p align="center"><a href="README.fa.md">🇮🇷 فارسی</a> &nbsp;·&nbsp; <a href="README.ar.md">🇸🇦 العربية</a> &nbsp;·&nbsp; <a href="../README.md">🍎 ClipBar for Mac</a></p>
+<p align="center"><a href="README.fa.md">🇮🇷 فارسی</a> &nbsp;·&nbsp; <a href="README.ar.md">🇸🇦 العربية</a> &nbsp;·&nbsp; <a href="../README.md">🍎 ClipBar (macOS)</a></p>
 
 <p align="center"><sub>Created by <a href="https://github.com/SajjadMohabati"><b>Sajjad Mohabati</b></a></sub></p>
 

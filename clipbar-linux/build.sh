@@ -41,12 +41,33 @@ elif [[ "$ACTION" == "install" ]]; then
     # Update desktop database
     update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
 
+    # Install native GNOME Shell single-click indicator extension if on GNOME
+    EXT_UUID="clipbar@sajjadmohabati.github.io"
+    if command -v gnome-extensions >/dev/null 2>&1 && [[ -d "gnome-extension/$EXT_UUID" ]]; then
+        TMP_EXT="$(mktemp -d)"
+        cp -r "gnome-extension/$EXT_UUID/." "$TMP_EXT/"
+        cp resources/clipbar-tray.svg "$TMP_EXT/clipbar-tray.svg"
+        if gnome-extensions pack --force --extra-source=clipbar-tray.svg --out-dir="$TMP_EXT" "$TMP_EXT" 2>/dev/null; then
+            gnome-extensions install --force "$TMP_EXT/$EXT_UUID.shell-extension.zip" 2>/dev/null || true
+        else
+            EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+            rm -rf "$EXT_DIR"
+            mkdir -p "$EXT_DIR"
+            cp -r "$TMP_EXT/." "$EXT_DIR/"
+        fi
+        rm -rf "$TMP_EXT"
+        gnome-extensions enable "$EXT_UUID" 2>/dev/null || true
+    fi
+
     echo "==> Installed ClipBar successfully!"
     echo "    Executable: ~/.local/bin/clipbar"
     echo "    Desktop entry: ~/.local/share/applications/clipbar.desktop"
     echo "    Launch with: clipbar"
 
 elif [[ "$ACTION" == "uninstall" ]]; then
+    EXT_UUID="clipbar@sajjadmohabati.github.io"
+    gnome-extensions disable "$EXT_UUID" 2>/dev/null || true
+    rm -rf "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
     rm -rf "$HOME/.local/lib/clipbar" "$HOME/.local/bin/clipbar" \
         "$HOME/.local/share/applications/clipbar.desktop" \
         "$HOME/.local/share/icons/hicolor/scalable/apps/clipbar.svg"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -45,7 +46,6 @@ class ClipItem:
         secret: Optional[bool] = None,
     ) -> None:
         self.id: str = id or str(uuid.uuid4())
-        self.text: str = text
         self.image: Optional[str] = image
         self.files: Optional[List[str]] = files
         self.source: Optional[str] = source
@@ -54,6 +54,24 @@ class ClipItem:
         self.uses: int = uses
         self.title: Optional[str] = title
         self.secret: Optional[bool] = secret
+        self._text: str = text
+        self._invalidate_cache()
+
+    def _invalidate_cache(self) -> None:
+        self._c_kind: Optional[str] = None
+        self._c_preview: Optional[str] = None
+        self._c_url = ...  # sentinel for uncomputed
+        self._c_color = ...  # sentinel for uncomputed
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        if value != self._text:
+            self._text = value
+            self._invalidate_cache()
 
     @property
     def is_locked(self) -> bool:
@@ -61,56 +79,70 @@ class ClipItem:
 
     @property
     def kind(self) -> str:
+        if self._c_kind is not None:
+            return self._c_kind
         if self.image:
-            return "image"
-        if self.files:
-            return "files"
-        if self.color:
-            return "color"
-        if self.url:
-            return "link"
-        return "text"
+            k = "image"
+        elif self.files:
+            k = "files"
+        elif self.color:
+            k = "color"
+        elif self.url:
+            k = "link"
+        else:
+            k = "text"
+        self._c_kind = k
+        return k
 
     @property
     def preview(self) -> str:
         if self.is_locked:
             return "••••••••"
+        if self._c_preview is not None:
+            return self._c_preview
         if self.kind == "image":
-            return f"Image — {self._collapsed(self.text)}" if self.text else "Image"
-        if self.kind == "files":
-            return ", ".join(Path(f).name for f in (self.files or []))
-        return self._collapsed(self.text)
+            p = f"Image — {self._collapsed(self._text)}" if self._text else "Image"
+        elif self.kind == "files":
+            p = ", ".join(Path(f).name for f in (self.files or []))
+        else:
+            p = self._collapsed(self._text)
+        self._c_preview = p
+        return p
 
     @property
     def url(self) -> Optional[str]:
-        if self.image or self.files or len(self.text.encode("utf-8")) >= 2048:
-            return None
-        trimmed = self.text.strip()
-        if any(c.isspace() for c in trimmed):
-            return None
-        try:
-            parsed = urllib.parse.urlparse(trimmed)
-            scheme = parsed.scheme.lower()
-            if (scheme in ("http", "https") and parsed.netloc) or scheme == "mailto":
-                return trimmed
-        except Exception:
-            pass
-        return None
+        if self._c_url is not ...:
+            return self._c_url
+        result = None
+        if not self.image and not self.files and len(self._text) < 2048:
+            trimmed = self._text.strip()
+            if trimmed and not any(c.isspace() for c in trimmed):
+                try:
+                    parsed = urllib.parse.urlparse(trimmed)
+                    scheme = parsed.scheme.lower()
+                    if (scheme in ("http", "https") and parsed.netloc) or scheme == "mailto":
+                        result = trimmed
+                except Exception:
+                    pass
+        self._c_url = result
+        return result
 
     @property
     def color(self) -> Optional[str]:
         """Parses #rgb, #rrggbb and #rrggbbaa hex colors."""
-        if self.image or self.files or len(self.text.encode("utf-8")) > 12:
-            return None
-        hex_val = self.text.strip()
-        if not hex_val.startswith("#"):
-            return None
-        hex_digits = hex_val[1:]
-        if len(hex_digits) == 3:
-            hex_digits = "".join(f"{c}{c}" for c in hex_digits)
-        if len(hex_digits) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in hex_digits):
-            return f"#{hex_digits.upper()}"
-        return None
+        if self._c_color is not ...:
+            return self._c_color
+        result = None
+        if not self.image and not self.files and len(self._text) <= 12:
+            hex_val = self._text.strip()
+            if hex_val.startswith("#"):
+                hex_digits = hex_val[1:]
+                if len(hex_digits) == 3:
+                    hex_digits = "".join(f"{c}{c}" for c in hex_digits)
+                if len(hex_digits) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in hex_digits):
+                    result = f"#{hex_digits.upper()}"
+        self._c_color = result
+        return result
 
     def has_same_content(self, other: ClipItem) -> bool:
         if self.image is not None:
@@ -220,12 +252,15 @@ class ClipStore:
         self.focus_request: int = 0
 
         self._listeners: List[Callable[[], None]] = []
+        self._selection_listeners: List[Callable[[Optional[str]], None]] = []
         self._last_content_hash: Optional[str] = None
         # When the system clipboard last carried an image.  Used by the
         # screenshot watcher to avoid recording the same screenshot twice
         # (Linux desktops auto-copy screenshots to the clipboard).
         self._last_image_clip_ts: float = 0.0
         self._io_lock = threading.Lock()
+        self._dirty_files: Set[str] = set()
+        self._save_timer = None
 
     def add_listener(self, cb: Callable[[], None]) -> None:
         if cb not in self._listeners:
@@ -234,6 +269,17 @@ class ClipStore:
     def remove_listener(self, cb: Callable[[], None]) -> None:
         if cb in self._listeners:
             self._listeners.remove(cb)
+
+    def add_selection_listener(self, cb: Callable[[Optional[str]], None]) -> None:
+        if cb not in self._selection_listeners:
+            self._selection_listeners.append(cb)
+
+    def _notify_selection(self) -> None:
+        for listener in list(self._selection_listeners):
+            try:
+                listener(self.selection)
+            except Exception:
+                pass
 
     def _notify(self) -> None:
         # Listeners redraw widgets, so they always run on the GUI thread.
@@ -621,7 +667,7 @@ class ClipStore:
         return any(it.id == item.id for it in self.saved)
 
     def item_with_id(self, item_id: str) -> Optional[ClipItem]:
-        for it in self.items + self.saved + self.drafts:
+        for it in itertools.chain(self.items, self.saved, self.drafts):
             if it.id == item_id:
                 return it
         return None
@@ -643,6 +689,26 @@ class ClipStore:
 
     # MARK: - Navigation & Refresh
 
+    def set_mode(self, mode: str) -> None:
+        if mode not in ("history", "drafts", "saved"):
+            return
+        self.mode = mode
+        self.query = ""
+        self.refresh()
+        self.selection = self.visible[0].id if self.visible else None
+        self._notify()
+
+    def set_filter(self, f: Filter) -> None:
+        self.filter = f
+        self.refresh()
+        self.selection = self.visible[0].id if self.visible else None
+        self._notify()
+
+    def set_query(self, query: str) -> None:
+        self.query = query
+        self.refresh()
+        self._notify()
+
     def prepare_for_display(self) -> None:
         self.query = ""
         self.filter = Filter.ALL
@@ -657,13 +723,20 @@ class ClipStore:
             return
         idx = next((i for i, it in enumerate(self.visible) if it.id == self.selection), 0)
         new_idx = max(0, min(len(self.visible) - 1, idx + delta))
-        self.selection = self.visible[new_idx].id
-        self._notify()
+        new_id = self.visible[new_idx].id
+        if new_id != self.selection:
+            self.selection = new_id
+            if self._selection_listeners:
+                self._notify_selection()
+            else:
+                self._notify()
 
     def cycle_filter(self, delta: int) -> None:
         all_cases = list(Filter)
         curr = all_cases.index(self.filter) if self.filter in all_cases else 0
         self.filter = all_cases[(curr + delta) % len(all_cases)]
+        self.refresh()
+        self.selection = self.visible[0].id if self.visible else None
         self._notify()
 
     def refresh(self) -> None:
@@ -761,71 +834,75 @@ class ClipStore:
             referenced = {it.image for it in (self.items + self.saved) if it.image}
             ImageStore.purge(referenced)
 
+    @staticmethod
+    def _write_json_atomic(path: Path, data: List[Dict]) -> None:
+        temp = path.with_suffix(".tmp")
+        try:
+            with open(temp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            temp.replace(path)
+        except Exception:
+            if temp.exists():
+                try:
+                    temp.unlink()
+                except Exception:
+                    pass
+
     def _save_drafts_only(self) -> None:
-        # Copy the lists now; the thread only writes files.
-        drafts = [it.to_dict() for it in self.drafts]
+        self.save(files={"drafts"})
+
+    def save(self, files: Optional[Set[str]] = None, immediate: bool = False) -> None:
+        self._dirty_files.update(files if files is not None else {"history", "saved", "drafts"})
+        if immediate:
+            if self._save_timer is not None:
+                try:
+                    self._save_timer.stop()
+                except Exception:
+                    pass
+            self._flush_save(blocking=True)
+            return
+
+        # Debounce writes on the GUI thread so rapid edits coalesce into one disk write.
+        try:
+            from clipbar.qt import QApplication, QTimer
+            if QApplication.instance() is not None and threading.current_thread() is threading.main_thread():
+                if self._save_timer is None:
+                    self._save_timer = QTimer()
+                    self._save_timer.setSingleShot(True)
+                    self._save_timer.timeout.connect(self._flush_save)
+                self._save_timer.start(400)
+                return
+        except Exception:
+            pass
+        self._flush_save(blocking=False)
+
+    def _flush_save(self, blocking: bool = False) -> None:
+        if not self._dirty_files:
+            return
+        to_write = set(self._dirty_files)
+        self._dirty_files.clear()
+
+        # Snapshot data now on the caller thread; only disk I/O runs in the worker.
+        snapshots: Dict[str, List[Dict]] = {}
+        if "history" in to_write:
+            snapshots["history"] = [it.to_dict() for it in self.items]
+        if "saved" in to_write:
+            snapshots["saved"] = [it.to_dict() for it in self.saved]
+        if "drafts" in to_write:
+            snapshots["drafts"] = [it.to_dict() for it in self.drafts]
+
+        path_map = {
+            "history": Paths.history,
+            "saved": Paths.saved,
+            "drafts": Paths.drafts,
+        }
 
         def worker():
             with self._io_lock:
-                temp = Paths.drafts.with_suffix(".tmp")
-                try:
-                    with open(temp, "w", encoding="utf-8") as f:
-                        json.dump(drafts, f, indent=2)
-                    temp.replace(Paths.drafts)
-                except Exception:
-                    if temp.exists():
-                        try:
-                            temp.unlink()
-                        except Exception:
-                            pass
+                for key, payload in snapshots.items():
+                    self._write_json_atomic(path_map[key], payload)
 
-        threading.Thread(target=worker, daemon=True).start()
-
-    def save(self) -> None:
-        # Copy the lists now; the thread only writes files.
-        items = [it.to_dict() for it in self.items]
-        saved = [it.to_dict() for it in self.saved]
-        drafts = [it.to_dict() for it in self.drafts]
-
-        def worker():
-            with self._io_lock:
-                # History
-                temp_h = Paths.history.with_suffix(".tmp")
-                try:
-                    with open(temp_h, "w", encoding="utf-8") as f:
-                        json.dump(items, f, indent=2)
-                    temp_h.replace(Paths.history)
-                except Exception:
-                    if temp_h.exists():
-                        try:
-                            temp_h.unlink()
-                        except Exception:
-                            pass
-
-                # Saved
-                temp_s = Paths.saved.with_suffix(".tmp")
-                try:
-                    with open(temp_s, "w", encoding="utf-8") as f:
-                        json.dump(saved, f, indent=2)
-                    temp_s.replace(Paths.saved)
-                except Exception:
-                    if temp_s.exists():
-                        try:
-                            temp_s.unlink()
-                        except Exception:
-                            pass
-
-                # Drafts
-                temp_d = Paths.drafts.with_suffix(".tmp")
-                try:
-                    with open(temp_d, "w", encoding="utf-8") as f:
-                        json.dump(drafts, f, indent=2)
-                    temp_d.replace(Paths.drafts)
-                except Exception:
-                    if temp_d.exists():
-                        try:
-                            temp_d.unlink()
-                        except Exception:
-                            pass
-
-        threading.Thread(target=worker, daemon=True).start()
+        if blocking:
+            worker()
+        else:
+            threading.Thread(target=worker, daemon=True).start()

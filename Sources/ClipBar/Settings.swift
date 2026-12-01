@@ -62,10 +62,31 @@ final class Settings: ObservableObject {
     @Published var draftMinLength: Int { didSet { defaults.set(draftMinLength, forKey: "draftMinLength") } }
     @Published var draftHours: Int { didSet { defaults.set(draftHours, forKey: "draftHours") } }
     @Published var draftCount: Int { didSet { defaults.set(draftCount, forKey: "draftCount") } }
+    @Published var autoCheckUpdates: Bool { didSet { defaults.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
     @Published var shortcut: Shortcut {
         didSet {
             defaults.set(Int(shortcut.keyCode), forKey: "shortcutKeyCode")
             defaults.set(Int(shortcut.modifiers), forKey: "shortcutModifiers")
+        }
+    }
+
+    var panelOrigin: NSPoint? {
+        get {
+            guard defaults.object(forKey: "panelOriginX") != nil,
+                  defaults.object(forKey: "panelOriginY") != nil else { return nil }
+            return NSPoint(
+                x: defaults.double(forKey: "panelOriginX"),
+                y: defaults.double(forKey: "panelOriginY")
+            )
+        }
+        set {
+            if let pt = newValue {
+                defaults.set(pt.x, forKey: "panelOriginX")
+                defaults.set(pt.y, forKey: "panelOriginY")
+            } else {
+                defaults.removeObject(forKey: "panelOriginX")
+                defaults.removeObject(forKey: "panelOriginY")
+            }
         }
     }
 
@@ -93,6 +114,7 @@ final class Settings: ObservableObject {
             "draftMinLength": 30,
             "draftHours": 12,
             "draftCount": 10,
+            "autoCheckUpdates": true,
             "shortcutKeyCode": kVK_ANSI_V,
             "shortcutModifiers": cmdKey | shiftKey,
         ])
@@ -107,6 +129,7 @@ final class Settings: ObservableObject {
         draftMinLength = Self.draftLengthRange.clamp(defaults.integer(forKey: "draftMinLength"))
         draftHours = Self.draftHourRange.clamp(defaults.integer(forKey: "draftHours"))
         draftCount = Self.draftCountRange.clamp(defaults.integer(forKey: "draftCount"))
+        autoCheckUpdates = defaults.bool(forKey: "autoCheckUpdates")
         shortcut = Shortcut(
             keyCode: UInt32(defaults.integer(forKey: "shortcutKeyCode")),
             modifiers: UInt32(defaults.integer(forKey: "shortcutModifiers"))

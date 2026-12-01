@@ -59,6 +59,7 @@ struct SettingsView: View {
 
     @ObservedObject var store: ClipStore
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var updater = Updater.shared
 
     @State private var pane: Pane? = .general
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -138,6 +139,33 @@ struct SettingsView: View {
             } label: {
                 Text("Open ClipBar")
                 Text("Click the shortcut, then press a new one.")
+            }
+        }
+        Section("Updates") {
+            Toggle(isOn: $settings.autoCheckUpdates) {
+                Text("Check for updates automatically")
+                Text("Checks GitHub Releases every 4 hours.")
+            }
+            LabeledContent {
+                HStack(spacing: 8) {
+                    Button(updater.state == .checking ? "Checking…" : "Check for Updates") {
+                        updater.checkNow(manual: true)
+                    }
+                    .disabled(updater.state == .checking || updater.state == .updating)
+                    if let rel = updater.available {
+                        Button(updater.state == .updating ? "Updating…" : "Update to v\(rel.version)") {
+                            updater.installUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(updater.state == .updating)
+                    }
+                }
+            } label: {
+                Text("Version \(version)")
+                if !updater.status.isEmpty {
+                    Text(updater.status)
+                        .foregroundStyle(updater.state == .available ? Color.accentColor : .secondary)
+                }
             }
         }
     }
@@ -293,14 +321,33 @@ struct SettingsView: View {
             Text("A fast, private clipboard history for your menu bar.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button {
-                if let url = URL(string: "https://github.com/SajjadMohabati/clipbar") {
-                    NSWorkspace.shared.open(url)
-                }
-            } label: {
-                Label("View on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+            if !updater.status.isEmpty {
+                Text(updater.status)
+                    .font(.system(size: 12))
+                    .foregroundStyle(updater.state == .available ? Color.accentColor : .secondary)
             }
-            .buttonStyle(.glass)
+            HStack(spacing: 10) {
+                Button(updater.state == .checking ? "Checking…" : "Check for Updates") {
+                    updater.checkNow(manual: true)
+                }
+                .buttonStyle(.glass)
+                .disabled(updater.state == .checking || updater.state == .updating)
+                if let rel = updater.available {
+                    Button(updater.state == .updating ? "Updating…" : "Update to v\(rel.version)") {
+                        updater.installUpdate()
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(updater.state == .updating)
+                }
+                Button {
+                    if let url = URL(string: "https://github.com/SajjadMohabati/clipbar") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                .buttonStyle(.glass)
+            }
             .padding(.top, 6)
             Spacer()
             Link(destination: URL(string: "https://github.com/SajjadMohabati")!) {

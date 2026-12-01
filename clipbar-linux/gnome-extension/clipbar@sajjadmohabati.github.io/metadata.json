@@ -1,0 +1,14 @@
+{
+    "uuid": "clipbar@sajjadmohabati.github.io",
+    "name": "ClipBar",
+    "description": "Instant single-click top bar indicator for ClipBar clipboard manager.",
+    "url": "https://github.com/SajjadMohabati/clipbar",
+    "shell-version": [
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50"
+    ]
+}

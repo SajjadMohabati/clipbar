@@ -14,12 +14,14 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>ClipBar</string>
+	<key>CFBundleDisplayName</key>
+	<string>ClipBar</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.4.1</string>
+	<string>2.5.0</string>
 	<key>CFBundleVersion</key>
-	<string>7</string>
+	<string>8</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>

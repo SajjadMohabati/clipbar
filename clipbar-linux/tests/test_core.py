@@ -236,6 +236,160 @@ class TestClipBarCore(unittest.TestCase):
         self.assertEqual(len(store.items), 2)
         self.assertEqual(store.items[0].text, "New text")
 
+    def test_mode_filter_query_refresh(self):
+        store = ClipStore()
+        store.save = lambda *args, **kwargs: None
+        store.clear(including_pinned=True)
+        store.saved.clear()
+        store.drafts.clear()
+
+        store.insert(ClipItem(text="https://example.com"))
+        store.insert(ClipItem(text="Plain history text"))
+        store.add_saved("Bank", "1234-5678", locked=False)
+        store.record_draft(None, "A draft message being typed in another app", "gedit")
+
+        # History mode shows only history items
+        store.set_mode("history")
+        self.assertEqual(len(store.visible), 2)
+
+        # Saved mode shows ONLY saved items (not history!)
+        store.set_mode("saved")
+        self.assertEqual(len(store.visible), 1)
+        self.assertEqual(store.visible[0].title, "Bank")
+
+        # Drafts mode shows ONLY drafts (not history!)
+        store.set_mode("drafts")
+        self.assertEqual(len(store.visible), 1)
+        self.assertIn("draft message", store.visible[0].text)
+
+        # Filter in history mode
+        store.set_mode("history")
+        store.set_filter(Filter.LINKS)
+        self.assertEqual(len(store.visible), 1)
+        self.assertEqual(store.visible[0].kind, "link")
+
+        # Search query filters visible list immediately
+        store.set_filter(Filter.ALL)
+        store.set_query("plain")
+        self.assertEqual(len(store.visible), 1)
+        self.assertEqual(store.visible[0].text, "Plain history text")
+
+    def test_selection_move_avoids_full_rebuild(self):
+        store = ClipStore()
+        store.save = lambda *args, **kwargs: None
+        store.clear(including_pinned=True)
+        store.insert(ClipItem(text="One"))
+        store.insert(ClipItem(text="Two"))
+        store.insert(ClipItem(text="Three"))
+        store.prepare_for_display()
+
+        full_rebuilds = []
+        sel_changes = []
+        store.add_listener(lambda: full_rebuilds.append(1))
+        store.add_selection_listener(lambda sid: sel_changes.append(sid))
+
+        store.move_selection(1)
+        self.assertEqual(len(full_rebuilds), 0)
+        self.assertEqual(len(sel_changes), 1)
+        self.assertEqual(store.selection, store.visible[1].id)
+
+    def test_clipboard_write_exists(self):
+        self.assertTrue(callable(getattr(Clipboard, "write", None)))
+
+    def test_screenshot_watcher_caches_pictures_dir(self):
+        from unittest import mock
+        from clipbar.screenshot_watcher import ScreenshotWatcher
+        ScreenshotWatcher._cached_pictures_dir = None
+        with mock.patch("subprocess.run") as m_run:
+            m_run.return_value = mock.Mock(returncode=0, stdout="/tmp/Pictures\n")
+            _ = ScreenshotWatcher.get_screenshot_folder()
+            _ = ScreenshotWatcher.get_screenshot_folder()
+            _ = ScreenshotWatcher.get_screenshot_folder()
+            # subprocess.run should only be called once, never in a loop
+            self.assertEqual(m_run.call_count, 1)
+        ScreenshotWatcher._cached_pictures_dir = None
+
+    def test_updater_version_parsing_and_release_picking(self):
+        from clipbar.updater import is_newer, parse_version, pick_latest_linux_release
+
+        self.assertEqual(parse_version("linux-v1.2.3"), (1, 2, 3))
+        self.assertEqual(parse_version("v2.4"), (2, 4))
+        self.assertTrue(is_newer("1.0.2", "1.0.1"))
+        self.assertTrue(is_newer("1.1", "1.0.9"))
+        self.assertFalse(is_newer("1.0.1", "1.0.1"))
+        self.assertFalse(is_newer("1.0.0", "1.0.1"))
+
+        releases = [
+            # macOS release should be ignored on Linux
+            {"tag_name": "v2.5.0", "draft": False, "prerelease": False, "html_url": "https://x/mac", "tarball_url": "https://x/mac.tgz", "assets": []},
+            # Draft Linux release should be ignored
+            {"tag_name": "linux-v9.9.9", "draft": True, "prerelease": False, "html_url": "https://x/draft", "tarball_url": "https://x/d.tgz", "assets": []},
+            # Prerelease should be ignored
+            {"tag_name": "linux-v2.0.0-beta1", "draft": False, "prerelease": True, "html_url": "https://x/pre", "tarball_url": "https://x/p.tgz", "assets": []},
+            # Older Linux release
+            {"tag_name": "linux-v1.0.1", "draft": False, "prerelease": False, "html_url": "https://x/101", "tarball_url": "https://x/101.tgz", "assets": []},
+            # Latest stable Linux release with .deb asset
+            {
+                "tag_name": "linux-v1.2.0",
+                "name": "ClipBar Linux 1.2.0",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://x/120",
+                "tarball_url": "https://x/120.tgz",
+                "assets": [{"name": "clipbar_1.2.0_all.deb", "browser_download_url": "https://x/clipbar.deb"}],
+            },
+        ]
+        picked = pick_latest_linux_release(releases)
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.version, "1.2.0")
+        self.assertEqual(picked.tag, "linux-v1.2.0")
+        self.assertEqual(picked.deb_url, "https://x/clipbar.deb")
+
+    def test_draft_watcher_records_across_new_element_wrappers(self):
+        from unittest import mock
+        from clipbar.draft_watcher import DraftWatcher
+
+        store = ClipStore()
+        store.save = lambda *a, **k: None
+        store.drafts.clear()
+        watcher = DraftWatcher(store)
+
+        # Simulate AT-SPI returning distinct Python wrapper instances for the same field
+        texts = [
+            "Hello there",
+            "Hello there, I am typing a message",
+            "Hello there, I am typing a message that is long enough to save",
+        ]
+        idx = {"i": 0}
+
+        class FakeElem:
+            def __init__(self, pid):
+                self._pid = pid
+                self.path = "/org/a11y/atspi/accessible/42"
+            def get_process_id(self):
+                return self._pid
+
+        with mock.patch.object(Settings, "drafts_enabled", new_callable=mock.PropertyMock, return_value=True), \
+             mock.patch.object(Settings, "draft_min_length", new_callable=mock.PropertyMock, return_value=20), \
+             mock.patch.object(watcher, "_pump_glib"), \
+             mock.patch.object(watcher, "_focused_element", side_effect=lambda: FakeElem(99999)), \
+             mock.patch.object(watcher, "_app_name", return_value="gedit"), \
+             mock.patch.object(watcher, "_is_skipped", return_value=False), \
+             mock.patch.object(watcher, "_text", side_effect=lambda _el: texts[idx["i"]]):
+            idx["i"] = 0
+            watcher.check()  # initial field baseline
+            self.assertEqual(len(store.drafts), 0)
+
+            idx["i"] = 1
+            watcher.check()  # typed more -> should record draft!
+            self.assertEqual(len(store.drafts), 1)
+            self.assertEqual(store.drafts[0].text, texts[1])
+
+            idx["i"] = 2
+            watcher.check()  # typed even more -> should update same draft!
+            self.assertEqual(len(store.drafts), 1)
+            self.assertEqual(store.drafts[0].text, texts[2])
+
 
 if __name__ == "__main__":
     unittest.main()

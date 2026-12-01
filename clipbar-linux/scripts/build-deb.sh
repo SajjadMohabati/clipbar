@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 ARCH="all"
 PKG_NAME="clipbar_${VERSION}_${ARCH}"
 BUILD_DIR="dist/$PKG_NAME"
@@ -19,7 +19,7 @@ mkdir -p "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps"
 # 1. DEBIAN/control
 cat << 'EOF' > "$BUILD_DIR/DEBIAN/control"
 Package: clipbar
-Version: 1.0.1
+Version: 1.1.0
 Section: utils
 Priority: optional
 Architecture: all

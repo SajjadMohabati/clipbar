@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previousApp: NSRunningApplication?
     private var observers: Set<AnyCancellable> = []
     private var askedForAccessibility = false
+    private var savePositionTask: Task<Void, Never>?
     private lazy var draftWatcher = DraftWatcher(store: store)
     private lazy var screenshots = ScreenshotWatcher { [weak self] url in
         guard let self else { return }
@@ -70,9 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["CLIPBAR_AUTOSHOW"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.show() }
         }
+
+        Updater.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        Updater.shared.stop()
         store.flush()
     }
 
@@ -103,6 +107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem(store.paused ? "Resume Capturing" : "Pause Capturing", #selector(togglePause)))
         menu.addItem(.separator())
         menu.addItem(menuItem("Settings…", #selector(openSettings), key: ","))
+        if let rel = Updater.shared.available {
+            menu.addItem(menuItem("Update to v\(rel.version)…", #selector(handleUpdateMenu)))
+        } else {
+            menu.addItem(menuItem("Check for Updates…", #selector(handleUpdateMenu)))
+        }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit ClipBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
@@ -120,10 +129,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.paused.toggle()
     }
 
+    @objc private func handleUpdateMenu() {
+        if Updater.shared.available != nil {
+            Updater.shared.installUpdate()
+        } else {
+            openSettings()
+            Updater.shared.checkNow(manual: true)
+        }
+    }
+
     // MARK: - Panel
 
     private func setUpPanel() {
         panel = Panel(contentRect: NSRect(origin: .zero, size: ClipView.size))
+        panel.delegate = self
         panel.contentView = NSHostingView(rootView: ClipView(
             store: store,
             paste: { [weak self] item, direct in self?.paste(item, direct: direct) },
@@ -156,10 +175,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func positionPanel() {
         let size = panel.frame.size
+        let margin = ClipView.margin
+
+        if let saved = settings.panelOrigin {
+            let center = NSPoint(x: saved.x + size.width / 2, y: saved.y + size.height / 2)
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main
+            if let visible = screen?.visibleFrame {
+                var origin = saved
+                origin.x = min(max(origin.x, visible.minX - margin + 6), visible.maxX - size.width + margin - 6)
+                origin.y = min(max(origin.y, visible.minY - margin + 6), visible.maxY - size.height + margin - 6)
+                panel.setFrameOrigin(origin)
+            } else {
+                panel.setFrameOrigin(saved)
+            }
+            return
+        }
+
         guard let button = statusItem.button, let anchor = button.window?.frame,
               let screen = button.window?.screen ?? NSScreen.main else { return panel.center() }
         let visible = screen.visibleFrame
-        let margin = ClipView.margin
         var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height + margin - 4)
         origin.x = min(max(origin.x, visible.minX - margin + 4), visible.maxX - size.width + margin - 4)
         origin.y = min(origin.y, visible.maxY - size.height + margin)
@@ -321,6 +355,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: NSWindowDelegate {
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === panel, panel.isVisible else { return }
+        let origin = panel.frame.origin
+        savePositionTask?.cancel()
+        savePositionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            self?.settings.panelOrigin = origin
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow {
             if window === editorWindow {
@@ -353,7 +398,8 @@ final class Panel: NSPanel {
         backgroundColor = .clear
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        isMovable = false
+        isMovable = true
+        isMovableByWindowBackground = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
 

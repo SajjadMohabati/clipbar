@@ -6,10 +6,10 @@ try:
     from PyQt6 import QtCore, QtGui, QtWidgets
     from PyQt6.QtCore import (
         Qt, QPoint, QRect, QSize, QUrl, QTimer, QThread, QByteArray, QBuffer,
-        QEvent, pyqtSignal as Signal, pyqtSlot as Slot
+        QEvent, QAbstractListModel, QModelIndex, pyqtSignal as Signal, pyqtSlot as Slot
     )
     from PyQt6.QtGui import (
-        QAction, QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence,
+        QAction, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeySequence,
         QPainter, QPainterPath, QPen, QBrush, QPixmap, QLinearGradient,
         QRadialGradient, QCursor, QClipboard
     )
@@ -18,7 +18,8 @@ try:
         QLineEdit, QTextEdit, QScrollArea, QVBoxLayout, QHBoxLayout,
         QGridLayout, QStackedLayout, QFrame, QMenu, QSystemTrayIcon,
         QGraphicsDropShadowEffect, QSizePolicy, QFileDialog, QCheckBox,
-        QSpinBox, QComboBox, QSplitter, QListWidget, QListWidgetItem
+        QSpinBox, QComboBox, QSplitter, QListWidget, QListWidgetItem,
+        QListView, QAbstractItemView, QStyledItemDelegate, QToolTip
     )
     QT_BINDING = "PyQt6"
 except ImportError:
@@ -26,10 +27,10 @@ except ImportError:
         from PySide6 import QtCore, QtGui, QtWidgets
         from PySide6.QtCore import (
             Qt, QPoint, QRect, QSize, QUrl, QTimer, QThread, QByteArray, QBuffer,
-            QEvent, Signal, Slot
+            QEvent, QAbstractListModel, QModelIndex, Signal, Slot
         )
         from PySide6.QtGui import (
-            QAction, QColor, QFont, QFontDatabase, QIcon, QImage, QKeySequence,
+            QAction, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QKeySequence,
             QPainter, QPainterPath, QPen, QBrush, QPixmap, QLinearGradient,
             QRadialGradient, QCursor, QClipboard
         )
@@ -38,7 +39,8 @@ except ImportError:
             QLineEdit, QTextEdit, QScrollArea, QVBoxLayout, QHBoxLayout,
             QGridLayout, QStackedLayout, QFrame, QMenu, QSystemTrayIcon,
             QGraphicsDropShadowEffect, QSizePolicy, QFileDialog, QCheckBox,
-            QSpinBox, QComboBox, QSplitter, QListWidget, QListWidgetItem
+            QSpinBox, QComboBox, QSplitter, QListWidget, QListWidgetItem,
+            QListView, QAbstractItemView, QStyledItemDelegate, QToolTip
         )
         QT_BINDING = "PySide6"
     except ImportError:

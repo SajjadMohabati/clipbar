@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from clipbar import __version__
 from clipbar.clipboard import Clipboard
 from clipbar.qt import (
     QMainWindow, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel,
@@ -15,6 +16,7 @@ from clipbar.qt import (
 from clipbar.settings import Settings, get_config_dir, get_data_dir
 from clipbar.store import ClipStore
 from clipbar.styles import CLIPBAR_QSS, get_icon, switch_qss, tile_icon
+from clipbar.updater import Updater
 
 
 def is_autostart_enabled() -> bool:
@@ -76,7 +78,10 @@ class SettingsView(QMainWindow):
             " border: 1px solid #3b4047; border-radius: 7px; padding: 4px 8px; min-width: 70px; }"
             "QComboBox QAbstractItemView { background: #1e232c; color: #ffffff; selection-background-color: #0a84ff; }")
 
+        self._update_controls = []
         self._init_ui()
+        Updater.shared().add_listener(self._refresh_update_ui)
+        self._refresh_update_ui()
 
     def _init_ui(self):
         central = QWidget()
@@ -164,6 +169,47 @@ class SettingsView(QMainWindow):
         shortcut_input.textChanged.connect(lambda t: setattr(self.settings, "shortcut", t))
         sb_layout.addWidget(shortcut_input)
         layout.addWidget(s_box)
+
+        # Updates card
+        u_box = QFrame()
+        u_box.setObjectName("u_boxCard")
+        u_box.setStyleSheet("QFrame#u_boxCard { background: #1d232d; border: 1px solid #2b3342; border-radius: 10px; padding: 12px; }")
+        u_layout = QVBoxLayout(u_box)
+        u_layout.setSpacing(10)
+
+        chk_auto_update = QCheckBox("Automatically check for updates (every 4 hours)")
+        chk_auto_update.setChecked(self.settings.auto_check_updates)
+        chk_auto_update.toggled.connect(lambda c: setattr(self.settings, "auto_check_updates", c))
+        u_layout.addWidget(chk_auto_update)
+
+        u_row = QHBoxLayout()
+        u_row.setSpacing(8)
+        status_lbl = QLabel(f"Version {__version__}")
+        status_lbl.setStyleSheet("color: #9aa3b2; font-size: 12px;")
+        u_row.addWidget(status_lbl, 1)
+
+        btn_check = QPushButton("Check for Updates")
+        btn_check.setStyleSheet(
+            "QPushButton { background: #283140; color: #f0f3f7; border: 1px solid #394559; border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 500; }"
+            "QPushButton:hover { background: #323d50; }"
+            "QPushButton:disabled { color: #6b7485; }"
+        )
+        btn_check.clicked.connect(lambda: Updater.shared().check_now(manual=True))
+        u_row.addWidget(btn_check)
+
+        btn_install = QPushButton("Update Now")
+        btn_install.setStyleSheet(
+            "QPushButton { background: #2b74e4; color: #ffffff; border: 1px solid #3c84f0; border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background: #3b82f6; }"
+            "QPushButton:disabled { background: #29436b; color: #94a3b8; }"
+        )
+        btn_install.clicked.connect(lambda: Updater.shared().install_update())
+        btn_install.setVisible(False)
+        u_row.addWidget(btn_install)
+
+        u_layout.addLayout(u_row)
+        layout.addWidget(u_box)
+        self._update_controls.append((status_lbl, btn_check, btn_install))
 
         layout.addStretch()
         return w
@@ -394,7 +440,7 @@ class SettingsView(QMainWindow):
         title.setStyleSheet("font-size: 24px; font-weight: 700; color: #ffffff;")
         layout.addWidget(title)
 
-        ver = QLabel("Version 1.0.1 (Linux)")
+        ver = QLabel(f"Version {__version__} (Linux)")
         ver.setStyleSheet("color: #8a8e92; font-size: 13px;")
         layout.addWidget(ver)
 
@@ -403,16 +449,75 @@ class SettingsView(QMainWindow):
         desc.setStyleSheet("color: #b9bbbd; font-size: 13px;")
         layout.addWidget(desc)
 
-        author = QLabel("Created by Sajjad Mohabati · MIT License")
-        author.setStyleSheet("color: #73777c; font-size: 11px;")
-        layout.addWidget(author)
+        about_status = QLabel("")
+        about_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        about_status.setStyleSheet("color: #9aa3b2; font-size: 12px;")
+        layout.addWidget(about_status)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch()
+
+        btn_check_about = QPushButton("Check for Updates")
+        btn_check_about.setStyleSheet(
+            "QPushButton { background: #283140; color: #ffffff; border: 1px solid #394559; border-radius: 8px; padding: 6px 14px; font-weight: 600; }"
+            "QPushButton:hover { background: #323d50; }"
+        )
+        btn_check_about.clicked.connect(lambda: Updater.shared().check_now(manual=True))
+        btn_row.addWidget(btn_check_about)
+
+        btn_update_about = QPushButton("Update Now")
+        btn_update_about.setStyleSheet(
+            "QPushButton { background: #2b74e4; color: #ffffff; border: 1px solid #3c84f0; border-radius: 8px; padding: 6px 14px; font-weight: 600; }"
+            "QPushButton:hover { background: #3b82f6; }"
+        )
+        btn_update_about.clicked.connect(lambda: Updater.shared().install_update())
+        btn_update_about.setVisible(False)
+        btn_row.addWidget(btn_update_about)
 
         btn_gh = QPushButton("View on GitHub")
         btn_gh.setStyleSheet("background: #32373e; color: #ffffff; border-radius: 8px; padding: 6px 16px; font-weight: 600;")
         btn_gh.clicked.connect(lambda: subprocess.Popen(["xdg-open", "https://github.com/SajjadMohabati/clipbar"]))
-        layout.addWidget(btn_gh)
+        btn_row.addWidget(btn_gh)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+        self._update_controls.append((about_status, btn_check_about, btn_update_about))
+
+        author = QLabel("Created by Sajjad Mohabati · MIT License")
+        author.setStyleSheet("color: #73777c; font-size: 11px;")
+        layout.addWidget(author)
 
         return w
+
+    def _refresh_update_ui(self) -> None:
+        updater = Updater.shared()
+        rel = updater.available
+        busy = updater.state in ("checking", "updating")
+        for status_lbl, btn_check, btn_install in self._update_controls:
+            if updater.status:
+                status_lbl.setText(updater.status)
+            else:
+                status_lbl.setText(f"Version {__version__}")
+
+            if updater.state == "available":
+                status_lbl.setStyleSheet("color: #60a5fa; font-size: 12px; font-weight: 600;")
+            elif updater.state == "up_to_date":
+                status_lbl.setStyleSheet("color: #4ade80; font-size: 12px;")
+            elif updater.state == "error":
+                status_lbl.setStyleSheet("color: #f87171; font-size: 12px;")
+            else:
+                status_lbl.setStyleSheet("color: #9aa3b2; font-size: 12px;")
+
+            btn_check.setEnabled(not busy)
+            btn_check.setText("Checking…" if updater.state == "checking" else "Check for Updates")
+
+            if rel is not None:
+                btn_install.setVisible(True)
+                btn_install.setEnabled(updater.state != "updating")
+                btn_install.setText("Updating…" if updater.state == "updating" else f"Update to v{rel.version}")
+            else:
+                btn_install.setVisible(False)
 
     def _pane_header(self, title: str, subtitle: str) -> QWidget:
         box = QWidget()

@@ -62,6 +62,9 @@ class Settings:
         "draftHours": 12,
         "draftCount": 10,
         "shortcut": "Ctrl+Shift+V",
+        "autoCheckUpdates": True,
+        "panelX": None,
+        "panelY": None,
     }
 
     @classmethod
@@ -190,7 +193,7 @@ class Settings:
 
     @property
     def copy_screenshots(self) -> bool:
-        return bool(self._data.get("copyScreenshots", True))
+        return bool(self._data.get("copyScreenshots", False))
 
     @copy_screenshots.setter
     def copy_screenshots(self, val: bool) -> None:
@@ -259,3 +262,37 @@ class Settings:
             self._data["shortcut"] = v
             self.save()
             self._notify("shortcut", v)
+
+    @property
+    def auto_check_updates(self) -> bool:
+        return bool(self._data.get("autoCheckUpdates", True))
+
+    @auto_check_updates.setter
+    def auto_check_updates(self, val: bool) -> None:
+        v = bool(val)
+        if self._data.get("autoCheckUpdates") != v:
+            self._data["autoCheckUpdates"] = v
+            self.save()
+            self._notify("autoCheckUpdates", v)
+
+    @property
+    def panel_pos(self) -> Optional[tuple[int, int]]:
+        x = self._data.get("panelX")
+        y = self._data.get("panelY")
+        if x is not None and y is not None:
+            try:
+                return (int(x), int(y))
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    @panel_pos.setter
+    def panel_pos(self, pos: Optional[tuple[int, int]]) -> None:
+        if pos is None:
+            new_x, new_y = None, None
+        else:
+            new_x, new_y = int(pos[0]), int(pos[1])
+        if self._data.get("panelX") != new_x or self._data.get("panelY") != new_y:
+            self._data["panelX"] = new_x
+            self._data["panelY"] = new_y
+            self.save()

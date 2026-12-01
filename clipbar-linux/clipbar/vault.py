@@ -209,12 +209,14 @@ class _PasswordDialog:
 
     def __init__(self, reason: str, creating: bool, parent=None) -> None:
         from clipbar.qt import QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QHBoxLayout, Qt
+        from clipbar.styles import CLIPBAR_QSS
 
         self.creating = creating
         self.dialog = d = QDialog(parent)
         d.setWindowTitle("ClipBar")
         d.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         d.setMinimumWidth(360)
+        d.setStyleSheet(CLIPBAR_QSS)
 
         layout = QVBoxLayout(d)
         layout.setSpacing(10)
@@ -252,6 +254,7 @@ class _PasswordDialog:
         cancel.clicked.connect(d.reject)
         buttons.addWidget(cancel)
         ok = QPushButton("Set Password" if creating else "Unlock")
+        ok.setProperty("primary", "true")
         ok.setDefault(True)
         ok.clicked.connect(self._submit)
         buttons.addWidget(ok)

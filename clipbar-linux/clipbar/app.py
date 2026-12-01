@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 import os
-import sys
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -14,13 +16,14 @@ from clipbar.hotkey import HotKey
 from clipbar import main_thread
 from clipbar.qt import (
     QApplication, QSystemTrayIcon, QMenu, QIcon, QTimer,
-    QCursor, QPoint, QRect, Qt
+    QCursor, QPoint, Qt
 )
 from clipbar.screenshot_watcher import ScreenshotWatcher
 from clipbar.settings import Settings
 from clipbar.settings_view import SettingsView
 from clipbar.store import ClipItem, ClipStore
 from clipbar.styles import get_icon
+from clipbar.updater import ReleaseInfo, Updater
 
 
 class ClipBarApp:
@@ -39,6 +42,10 @@ class ClipBarApp:
         self.screenshot_watcher = ScreenshotWatcher(self._on_screenshot_captured)
 
         self._asked_for_paste_perm = False
+        self._last_img_cache_key = None
+        # Track when the panel was auto-hidden on focus loss so a simultaneous
+        # tray icon click closes it cleanly instead of immediately reopening it.
+        self._last_auto_hide_ts: float = 0.0
 
     def launch(self) -> None:
         main_thread.install()
@@ -60,9 +67,7 @@ class ClipBarApp:
         # Listen for setting changes
         self.settings.add_listener(self._on_setting_changed)
 
-        self._last_img_cache_key = None
-
-        # Clipboard monitoring: purely event-driven via QClipboard.dataChanged
+        # Clipboard monitoring: event-driven via QClipboard.dataChanged
         cb = self.qapp.clipboard()
         if cb:
             try:
@@ -70,13 +75,16 @@ class ClipBarApp:
             except Exception:
                 pass
 
-        # Fallback check timer with low frequency (2.5s) to catch any edge cases with minimal CPU
+        # Low-frequency fallback timer (2.5s) for toolkits that don't emit dataChanged reliably
         self.clipboard_timer = QTimer()
         self.clipboard_timer.timeout.connect(self._poll_clipboard)
-        self.clipboard_timer.start(500)
+        self.clipboard_timer.start(2500)
 
-        # Handle focus lost on panel (close when clicking outside)
-        self.qapp.focusChanged.connect(self._on_focus_changed)
+        # Periodic GitHub release checker (every 4 hours)
+        Updater.shared().start(
+            on_update_found=self._on_update_found,
+            on_restart_requested=self.quit,
+        )
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self.qapp)
@@ -101,20 +109,43 @@ class ClipBarApp:
         self.act_settings = self.tray_menu.addAction("Settings…")
         self.act_settings.triggered.connect(self.open_settings)
 
+        self.act_update = self.tray_menu.addAction("Check for Updates…")
+        self.act_update.triggered.connect(self._on_tray_update_clicked)
+
         self.tray_menu.addSeparator()
 
         self.act_quit = self.tray_menu.addAction("Quit ClipBar")
         self.act_quit.triggered.connect(self.quit)
 
-        # IMPORTANT: do NOT call setContextMenu here.  On Linux a tray icon that
-        # has a context menu shows that menu on a plain left-click (the desktop
-        # never emits the "Trigger" activation), which forced users to click an
-        # extra "Open ClipBar" item.  Leaving the menu unset makes a left-click
-        # arrive as ActivationReason.Trigger so the panel opens directly, while
-        # right-click arrives as ActivationReason.Context and we pop the same
-        # menu ourselves (see _on_tray_activated).
+        # Do NOT call setContextMenu here so left-click arrives as ActivationReason.Trigger
+        # and opens the panel directly; right-click arrives as Context and pops tray_menu.
         self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
+        self.tray.messageClicked.connect(self.open_settings)
+
+        # On Ubuntu/GNOME, our native Shell extension provides instant single-click
+        # without AppIndicator's double-click requirement or loading-spinner cursor.
+        # Hide the duplicate QSystemTrayIcon when that extension is active.
+        if not self._gnome_extension_active():
+            self.tray.show()
+
+    @staticmethod
+    def _gnome_extension_active() -> bool:
+        if "gnome" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+            return False
+        if not shutil.which("gnome-extensions"):
+            return False
+        try:
+            res = subprocess.run(
+                ["gnome-extensions", "list", "--enabled"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            return "clipbar@sajjadmohabati.github.io" in (res.stdout or "")
+        except Exception:
+            return False
 
     def _setup_panel(self) -> None:
         self.panel = ClipView(
@@ -122,67 +153,83 @@ class ClipBarApp:
             on_paste=self.paste,
             on_edit=self.show_editor,
             on_open_settings=self.open_settings,
-            on_close=self.hide_panel
+            on_close=self.hide_panel,
+            on_auto_close=self._auto_hide_panel,
         )
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        # Left-click opens the clipboard panel directly.  Right-click shows the
-        # tray menu (Settings, Quit, ...) since no context menu is attached.
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.toggle_panel()
+            self.toggle_panel(from_tray=True)
         elif reason == QSystemTrayIcon.ActivationReason.Context:
             self.tray_menu.popup(QCursor.pos())
 
-    def toggle_panel(self) -> None:
-        if self.panel and self.panel.isVisible():
+    def toggle_panel(self, from_tray: bool = False) -> None:
+        if not self.panel:
+            return
+        if self.panel.isVisible():
             self.hide_panel()
-        else:
-            self.show_panel()
+            return
+        # If the panel was just closed by clicking the tray icon (ActivationChange
+        # fires right before tray.activated), don't immediately bounce it back open.
+        if from_tray and (time.monotonic() - self._last_auto_hide_ts) < 0.30:
+            return
+        self.show_panel()
 
     def show_panel(self) -> None:
         if not self.panel:
             return
+        # prepare_for_display() refreshes the store and notifies ClipView once.
         self.store.prepare_for_display()
-        self.panel.on_store_updated()
         self._position_panel()
         self.panel.show()
         self.panel.raise_()
         self.panel.activateWindow()
+        self.panel.focus_search()
+
+    def _auto_hide_panel(self) -> None:
+        self._last_auto_hide_ts = time.monotonic()
+        self.hide_panel()
 
     def hide_panel(self) -> None:
-        if self.panel:
+        if self.panel and self.panel.isVisible():
             self.panel.hide()
-            self.panel.clear_rendered_rows()
-            import gc
-            gc.collect()
 
     def _position_panel(self) -> None:
-        """Positions panel neatly below the tray icon or top-right of active screen."""
-        screen = self.qapp.primaryScreen()
-        if not screen:
+        """Always opens at the user's last dragged position, or consistent default top-right."""
+        if not self.panel:
             return
-        screen_geo = screen.availableGeometry()
-
-        tray_geo = self.tray.geometry()
         p_w = self.panel.width()
         p_h = self.panel.height()
+        margin = self.panel.MARGIN
+        gap = 6
 
-        if tray_geo.isValid() and tray_geo.x() > 0:
-            x = tray_geo.x() - p_w // 2
-            y = tray_geo.y() + tray_geo.height() + 4
+        saved_pos = self.settings.panel_pos
+        if saved_pos is not None:
+            sx, sy = saved_pos
+            center = QPoint(sx + p_w // 2, sy + p_h // 2)
+            screen = self.qapp.screenAt(center) or self.qapp.primaryScreen()
+            if not screen:
+                self.panel.move(sx, sy)
+                return
+            screen_geo = screen.availableGeometry()
+            x, y = sx, sy
         else:
-            # Fallback: top right corner with padding
-            x = screen_geo.x() + screen_geo.width() - p_w - 20
-            y = screen_geo.y() + 32
+            screen = self.qapp.primaryScreen()
+            if not screen:
+                return
+            screen_geo = screen.availableGeometry()
+            x = screen_geo.right() - p_w + margin - gap
+            y = screen_geo.top() + gap - margin
 
-        # Clamp inside screen boundaries
-        x = max(screen_geo.left() + 10, min(x, screen_geo.right() - p_w - 10))
-        y = max(screen_geo.top() + 10, min(y, screen_geo.bottom() - p_h - 10))
+        # Keep the visible card inside availableGeometry so it can never get lost off-screen
+        min_x = screen_geo.left() + gap - margin
+        max_x = screen_geo.right() - p_w + margin - gap
+        min_y = screen_geo.top() + gap - margin
+        max_y = screen_geo.bottom() - p_h + margin - gap
 
-        self.panel.move(x, y)
-
-    def _on_focus_changed(self, old_widget, new_widget) -> None:
-        pass
+        x = max(min_x, min(x, max_x))
+        y = max(min_y, min(y, max_y))
+        self.panel.move(int(x), int(y))
 
     def paste(self, item: ClipItem, direct: bool = True) -> None:
         """Copies item and, if allowed, pastes directly into the target app."""
@@ -216,14 +263,12 @@ class ClipBarApp:
             if self.editor_window:
                 self.editor_window.close()
                 self.editor_window = None
-                import gc
-                gc.collect()
 
         self.editor_window = EditorView(
             store=self.store,
             item=ready,
             on_paste=lambda it: self.paste(it, direct=True),
-            on_close=_on_editor_close
+            on_close=_on_editor_close,
         )
         self.editor_window.show()
         self.editor_window.raise_()
@@ -240,15 +285,20 @@ class ClipBarApp:
     def _toggle_pause(self) -> None:
         self.store.paused = not self.store.paused
         self.act_pause.setText("Resume Capturing" if self.store.paused else "Pause Capturing")
+        if self.panel and self.panel.isVisible():
+            self.panel.on_store_updated()
 
     def _on_screenshot_captured(self, path) -> None:
-        # Called from the watcher's thread.
-        main_thread.run_on_main(lambda: self.store.add_screenshot(path, copy_to_clipboard=self.settings.copy_screenshots))
+        main_thread.run_on_main(
+            lambda: self.store.add_screenshot(path, copy_to_clipboard=self.settings.copy_screenshots)
+        )
 
     def _on_clipboard_data_changed(self) -> None:
         self._poll_clipboard()
 
     def _poll_clipboard(self) -> None:
+        if self.store.paused:
+            return
         cb = self.qapp.clipboard()
         if not cb:
             return
@@ -257,13 +307,17 @@ class ClipBarApp:
             return
 
         formats = list(mime_data.formats()) if hasattr(mime_data, "formats") else []
-        text = mime_data.text() if mime_data.hasText() else None
+        if not formats:
+            return
+
         files = None
         if mime_data.hasUrls():
-            files = [u.toLocalFile() for u in mime_data.urls() if u.isLocalFile()]
+            files = [u.toLocalFile() for u in mime_data.urls() if u.isLocalFile()] or None
+
+        text = mime_data.text() if (not files and mime_data.hasText()) else None
 
         img_data = None
-        if mime_data.hasImage() and not files:
+        if not files and not text and mime_data.hasImage():
             img = cb.image()
             if not img.isNull():
                 img_key = getattr(img, "cacheKey", lambda: None)()
@@ -285,7 +339,7 @@ class ClipBarApp:
             files=files,
             image_data=img_data,
             source=None,
-            mime_types=formats
+            mime_types=formats,
         )
 
     def _on_setting_changed(self, key: str, value) -> None:
@@ -301,11 +355,34 @@ class ClipBarApp:
                 self.screenshot_watcher.stop()
         elif key == "shortcut":
             HotKey.shared().register(value)
-        elif key in ("keepDays", "maxItems", "cleanPinned"):
+        elif key in ("keepDays", "maxItems", "cleanPinned", "draftHours", "draftCount"):
             self.store.apply_limits()
+            if self.panel and self.panel.isVisible():
+                self.panel.on_store_updated()
+
+    def _on_update_found(self, release: ReleaseInfo) -> None:
+        self.act_update.setText(f"Update to v{release.version}…")
+        try:
+            self.tray.showMessage(
+                "ClipBar Update Available",
+                f"Version {release.version} is ready. Click here or open ClipBar to update.",
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+        except Exception:
+            pass
+
+    def _on_tray_update_clicked(self) -> None:
+        updater = Updater.shared()
+        if updater.available:
+            updater.install_update()
+        else:
+            self.open_settings()
+            updater.check_now(manual=True)
 
     def quit(self) -> None:
-        self.store.save()
+        Updater.shared().stop()
+        self.store.save(immediate=True)
         self.draft_watcher.stop()
         self.screenshot_watcher.stop()
         HotKey.shared().unregister()
